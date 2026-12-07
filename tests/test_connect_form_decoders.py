@@ -19,6 +19,7 @@ def _darwin_no_vt(monkeypatch):
     monkeypatch.setattr(R.sys, "platform", "darwin")
     monkeypatch.setattr(R, "_hevc444_method", lambda: None)
     monkeypatch.setattr(R, "_vt_available", lambda: False)
+    monkeypatch.setattr(R, "_hevc420_available", lambda: False)
 
 
 def test_first_render_waits_for_probe(monkeypatch):

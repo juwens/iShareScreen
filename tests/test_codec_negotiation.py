@@ -21,6 +21,7 @@ def test_auto_codec_without_hevc_hardware(monkeypatch, frontend, module, expecte
     monkeypatch.setattr(os, "environ", os.environ.copy())
     monkeypatch.delenv("ISS_VIDEO_CODEC", raising=False)
     monkeypatch.delenv("ISS_DECODER", raising=False)
+    monkeypatch.delenv("ISS_HEVC_CHROMA", raising=False)
     monkeypatch.setenv("ISS_TILES_PER_FRAME", "4")
     monkeypatch.setattr(registry, "_hevc444_method", lambda: None)
     monkeypatch.setattr(registry, "_vt_available", lambda: False)

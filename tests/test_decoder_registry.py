@@ -29,7 +29,7 @@ def test_normalize_override_aliases():
 
 def test_candidates_platform_filtered_and_sorted(monkeypatch):
     monkeypatch.setattr(R.sys, "platform", "win32")
-    names = [s.name for s in R.candidates("hevc")]
+    names = [s.name for s in R.candidates("hevc", "444")]
     assert "vt-hevc444" not in names                    # darwin-only filtered
     assert names == ["libav-hevc444", "qsv-hevc444", "libav-hevc444-sw"]  # hw prio 60>50, then sw
 
@@ -37,6 +37,44 @@ def test_candidates_platform_filtered_and_sorted(monkeypatch):
     names = [s.name for s in R.candidates("hevc")]
     assert names[0] == "vt-hevc444"                     # prio 100 first
     assert "qsv-hevc444" not in names                   # win/linux only
+
+
+@pytest.mark.parametrize("hardware, expected", [
+    (True, "libav-hevc420"),
+    (False, "libav-hevc420-sw"),
+])
+def test_hevc420_selection_never_probes_or_uses_444(monkeypatch, hardware, expected):
+    monkeypatch.setattr(R.sys, "platform", "win32")
+    monkeypatch.setattr(R, "_hevc420_available", lambda: hardware)
+
+    def unexpected_probe():
+        pytest.fail("HEVC 4:2:0 must not probe 4:4:4 decoders")
+
+    monkeypatch.setattr(R, "_hevc444_method", unexpected_probe)
+    assert R.resolve_codec("auto", chroma="420") == "hevc"
+    assert R.select("hevc", chroma="420").name == expected
+    # A stale explicit 4:4:4 or AVC override cannot select the wrong profile.
+    assert R.select("hevc", chroma="420", override="qsv-hevc444").name == expected
+    assert R.select("hevc", chroma="420", override="libav-avc420").name == expected
+    assert R.normalize_override("libav", "hevc", "420") == "libav-hevc420"
+
+
+def test_hevc420_construction_failure_keeps_codec_and_chroma(monkeypatch):
+    from dataclasses import replace
+
+    monkeypatch.setattr(R, "_hevc420_available", lambda: True)
+
+    def broken_hardware(*args, **kwargs):
+        raise RuntimeError("device unavailable")
+
+    monkeypatch.setattr(R, "_REGISTRY", [
+        replace(s, build=broken_hardware) if s.name == "libav-hevc420" else s
+        for s in R.all_specs()
+    ])
+    spec, decoder = R.build_best("hevc", chroma="420", override=None, num_tiles=1)
+    assert spec.name == "libav-hevc420-sw"
+    assert decoder._chroma == "420"
+    assert decoder._prefer_hwaccel is False
 
 
 def test_windows_prefers_generic_then_qsv(monkeypatch):

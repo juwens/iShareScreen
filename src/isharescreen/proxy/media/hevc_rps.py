@@ -75,6 +75,9 @@ class HevcSpsState:
     pic_height_in_luma_samples: int = 0
     log2_min_luma_coding_block_size_minus3: int = 0
     log2_diff_max_min_luma_coding_block_size: int = 0
+    chroma_format_idc: int = 3
+    bit_depth_luma: int = 8
+    bit_depth_chroma: int = 8
 
 
 # ── parsers ──────────────────────────────────────────────────────────
@@ -171,11 +174,8 @@ def _parse_st_ref_pic_set(
     return out
 
 
-def parse_sps(rbsp: bytes) -> HevcSpsState:
-    """Parse a HEVC SPS RBSP (no NAL header). Returns the state we
-    need for subsequent slice-header parsing. RBSP must already have
-    emulation-prevention bytes stripped."""
-    br = BitReader(rbsp)
+def _parse_sps_header(br: BitReader) -> tuple[HevcSpsState, int]:
+    """Read the SPS prefix shared by format detection and RPS parsing."""
     state = HevcSpsState()
 
     sps_video_parameter_set_id = br.read(4)  # noqa: F841
@@ -185,6 +185,7 @@ def parse_sps(rbsp: bytes) -> HevcSpsState:
 
     sps_seq_parameter_set_id = br.read_ue()  # noqa: F841
     chroma_format_idc = br.read_ue()
+    state.chroma_format_idc = chroma_format_idc
     if chroma_format_idc == 3:
         state.separate_colour_plane_flag = bool(br.read1())
     state.pic_width_in_luma_samples = br.read_ue()
@@ -192,8 +193,38 @@ def parse_sps(rbsp: bytes) -> HevcSpsState:
     if br.read1():  # conformance_window_flag
         br.read_ue(); br.read_ue(); br.read_ue(); br.read_ue()
 
-    bit_depth_luma_minus8 = br.read_ue()  # noqa: F841
-    bit_depth_chroma_minus8 = br.read_ue()  # noqa: F841
+    state.bit_depth_luma = br.read_ue() + 8
+    state.bit_depth_chroma = br.read_ue() + 8
+    return state, sps_max_sub_layers_minus1
+
+
+def parse_sps_format(sps_nal: bytes) -> tuple[str, int, int]:
+    """Return (chroma, luma bits, chroma bits) from an SPS NAL, without Annex B.
+
+    Only read the format prefix: decoder selection must not depend on support
+    for optional scaling lists or reference-picture syntax later in the SPS.
+    """
+    if len(sps_nal) < 3 or (sps_nal[0] >> 1) & 0x3F != 33:
+        raise ValueError("missing HEVC SPS NAL")
+    rbsp = remove_emulation_prevention(sps_nal[2:])
+    br = BitReader(rbsp)
+    state, _ = _parse_sps_header(br)
+    if (br.pos >= len(rbsp) * 8 or state.chroma_format_idc not in range(4)
+            or not 8 <= state.bit_depth_luma <= 16
+            or not 8 <= state.bit_depth_chroma <= 16
+            or not state.pic_width_in_luma_samples
+            or not state.pic_height_in_luma_samples):
+        raise ValueError("invalid or truncated HEVC SPS format")
+    chroma = ("400", "420", "422", "444")[state.chroma_format_idc]
+    return chroma, state.bit_depth_luma, state.bit_depth_chroma
+
+
+def parse_sps(rbsp: bytes) -> HevcSpsState:
+    """Parse a HEVC SPS RBSP (no NAL header). Returns the state we
+    need for subsequent slice-header parsing. RBSP must already have
+    emulation-prevention bytes stripped."""
+    br = BitReader(rbsp)
+    state, sps_max_sub_layers_minus1 = _parse_sps_header(br)
     state.log2_max_pic_order_cnt_lsb = br.read_ue() + 4
 
     sub_layer_ordering_info_present_flag = br.read1()
@@ -502,4 +533,5 @@ __all__ = [
     "IRAP_RANGE",
     "parse_slice_header_for_rps",
     "parse_sps",
+    "parse_sps_format",
 ]

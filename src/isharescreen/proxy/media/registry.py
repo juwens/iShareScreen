@@ -5,12 +5,13 @@ This replaces the hand-written `_use_qsv`/`_use_vt`/else branching that used to
 live in `session.py` and the codec-resolution probe in `hwcaps.py`. Each
 `DecoderSpec` declares *what* a decoder handles (codec, chroma, platform,
 hardware/software, priority) plus *how* to probe availability and build it. The
-selector filters to the negotiated codec, sorts hardware-before-software then by
+selector filters to the negotiated codec and chroma, sorts hardware-before-software then by
 priority, and returns the first spec whose `available()` probe passes. Two knobs
 sit on top:
 
   * codec negotiation — `resolve_codec("auto")` prefers HEVC 4:4:4 with
     hardware acceleration or software decode, else AVC 4:2:0 (`can_decode`).
+    `--hevc-chroma 420` requests HEVC 4:2:0 and uses its separate probe/specs.
   * manual override — `ISS_DECODER=<name>` / `--decoder <name>` forces a spec;
     `--list-decoders` prints the live matrix (run it on an Intel box to see
     whether `libav-hevc444` covers 4:4:4 via the generic DXVA-RExt path, making
@@ -27,6 +28,7 @@ import logging
 import os
 import sys
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable, Optional
 
 log = logging.getLogger(__name__)
@@ -54,6 +56,11 @@ def _hevc444_method() -> Optional[str]:
     """'qsv' | 'libav' | None — how HEVC 4:4:4 can be HW-decoded here."""
     from .hwcaps import hevc444_decode_method
     return hevc444_decode_method()
+
+
+def _hevc420_available() -> bool:
+    from .hwcaps import hevc420_hwaccel
+    return hevc420_hwaccel() is not None
 
 
 def _vt_available() -> bool:
@@ -85,16 +92,19 @@ def _build_qsv(num_tiles, *, enable_quality_gate=True, on_frame_published=None, 
 
 
 def _build_libav_hevc(num_tiles, *, enable_quality_gate=True, on_frame_published=None,
-                      prefer_hwaccel=True, **_):
+                      prefer_hwaccel=True, chroma="444", **_):
     from .hevc import HevcDecoder
     return HevcDecoder(num_tiles=num_tiles, enable_quality_gate=enable_quality_gate,
-                       on_frame_published=on_frame_published, prefer_hwaccel=prefer_hwaccel)
+                       on_frame_published=on_frame_published, prefer_hwaccel=prefer_hwaccel,
+                       chroma=chroma)
 
 
-def _build_libav_hevc_sw(num_tiles, *, enable_quality_gate=True, on_frame_published=None, **_):
+def _build_libav_hevc_sw(num_tiles, *, enable_quality_gate=True, on_frame_published=None,
+                         chroma="444", **_):
     from .hevc import HevcDecoder
     return HevcDecoder(num_tiles=num_tiles, enable_quality_gate=enable_quality_gate,
-                       on_frame_published=on_frame_published, prefer_hwaccel=False)
+                       on_frame_published=on_frame_published, prefer_hwaccel=False,
+                       chroma=chroma)
 
 
 def _build_avc(num_tiles, *, enable_quality_gate=True, on_frame_published=None,
@@ -139,6 +149,13 @@ _REGISTRY: list[DecoderSpec] = [
     DecoderSpec("libav-hevc444-sw", "hevc", "444", ("*",), "software", 20,
                 available=lambda: True, build=_build_libav_hevc_sw,
                 note="libav software HEVC 4:4:4 — CPU fallback when HEVC hardware decode is unavailable"),
+    DecoderSpec("libav-hevc420", "hevc", "420", ("*",), "hardware", 60,
+                available=lambda: _hevc420_available(),
+                build=partial(_build_libav_hevc, chroma="420"),
+                note="libav HEVC 4:2:0 — d3d11va / d3d12va / vaapi / cuda / videotoolbox"),
+    DecoderSpec("libav-hevc420-sw", "hevc", "420", ("*",), "software", 20,
+                available=lambda: True, build=partial(_build_libav_hevc_sw, chroma="420"),
+                note="libav software HEVC 4:2:0 — keeps HEVC if hardware decode fails"),
     DecoderSpec("libav-avc420", "avc", "420", ("*",), "hardware", 50,
                 available=lambda: True, build=_build_avc,
                 note="libav H.264 + platform hwaccel (HW by default; SW fallback, opt back to SW via ISS_AVC_HWACCEL=0)"),
@@ -154,7 +171,7 @@ _ALIASES = {
 }
 
 
-def normalize_override(raw: Optional[str], codec: str) -> Optional[str]:
+def normalize_override(raw: Optional[str], codec: str, chroma: str = "444") -> Optional[str]:
     """Map a user override (--decoder / ISS_DECODER) to a spec name. Accepts
     new spec names directly and the legacy short aliases; 'auto'/empty → None."""
     if not raw:
@@ -163,7 +180,7 @@ def normalize_override(raw: Optional[str], codec: str) -> Optional[str]:
     if raw in ("auto", ""):
         return None
     if raw == "libav":
-        return "libav-hevc444" if codec == "hevc" else "libav-avc420"
+        return f"libav-hevc{chroma}" if codec == "hevc" else "libav-avc420"
     return _ALIASES.get(raw, raw)
 
 
@@ -192,9 +209,15 @@ def can_decode(codec: str, chroma: str, *, hardware_only: bool = False) -> bool:
     return any(s.available() for s in specs)
 
 
-def select(codec: str, *, override: Optional[str] = None) -> Optional[DecoderSpec]:
-    """Best available spec for `codec`, or `override` by name when supported.
-    Returns None if nothing is available (caller falls back)."""
+def select(codec: str, *, chroma: Optional[str] = None,
+           override: Optional[str] = None) -> Optional[DecoderSpec]:
+    """Best available decoder for the stream's codec and chroma.
+
+    Before negotiation, omitted/auto chroma retains the original HEVC 4:4:4
+    preference. After negotiation, callers pass the actual SPS chroma.
+    """
+    if chroma in (None, "auto"):
+        chroma = "444" if codec == "hevc" else "420"
     if override:
         for s in _REGISTRY:
             if s.name == override:
@@ -202,22 +225,29 @@ def select(codec: str, *, override: Optional[str] = None) -> Optional[DecoderSpe
                     log.warning("decoder override %r not supported on %s — using auto",
                                 override, sys.platform)
                     break
+                if s.codec != codec or s.chroma != chroma:
+                    log.warning("decoder override %r does not match %s %s — using auto",
+                                override, codec, chroma)
+                    break
                 return s
         else:
             log.warning("unknown decoder override %r — using auto", override)
-    for s in candidates(codec):
+    for s in candidates(codec, chroma):
         if s.available():
             return s
     return None
 
 
-def build_best(codec: str, *, override: Optional[str], num_tiles: int, **opts):
+def build_best(codec: str, *, override: Optional[str], num_tiles: int,
+               chroma: Optional[str] = None, **opts):
     """Select + construct a decoder for `codec`, falling through to the next
     available candidate if construction fails (preserves the old HW→libav
     fallback). Returns (spec, decoder) or (None, None)."""
-    chosen = select(codec, override=override)
+    if chroma in (None, "auto"):
+        chroma = "444" if codec == "hevc" else "420"
+    chosen = select(codec, chroma=chroma, override=override)
     ordered = ([chosen] if chosen else [])
-    ordered += [s for s in candidates(codec) if s is not chosen and s.available()]
+    ordered += [s for s in candidates(codec, chroma) if s is not chosen and s.available()]
     for spec in ordered:
         try:
             dec = spec.build(num_tiles, **opts)
@@ -231,25 +261,29 @@ def build_best(codec: str, *, override: Optional[str], num_tiles: int, **opts):
 
 # ── codec negotiation (moved here from hwcaps to break the import cycle) ──
 
-def resolve_codec(choice: str) -> str:
+def resolve_codec(choice: str, *, chroma: str = "444") -> str:
     """Resolve a `--codec` value to a concrete 'hevc' / 'avc'. 'auto' offers
-    HEVC when any 4:4:4 decoder is available, including software.
+    HEVC when any decoder for the requested chroma is available, including software.
 
-    Priority: HW HEVC 4:4:4 > SW HEVC 4:4:4 > AVC 4:2:0. Missing hardware
-    acceleration alone must not downgrade the negotiated codec to H.264.
+    Priority: hardware HEVC > software HEVC > AVC. Unspecified/auto chroma
+    preserves the 4:4:4 preference. Missing hardware acceleration alone must
+    not downgrade the negotiated codec to H.264.
 
     Codec and decoder are orthogonal: call sites that derive a codec from a
     decoder name (e.g. the TUI) must pass the resolved codec explicitly via
     ISS_VIDEO_CODEC / --codec rather than relying on this function."""
     if choice != "auto":
         return choice
-    if can_decode("hevc", "444", hardware_only=True):
-        log.info("codec=auto: a HEVC 4:4:4 hardware decoder is available -> hevc")
+    if chroma == "auto":
+        chroma = "444"
+    label = ":".join(chroma)
+    if can_decode("hevc", chroma, hardware_only=True):
+        log.info("codec=auto: a HEVC %s hardware decoder is available -> hevc", label)
         return "hevc"
-    if can_decode("hevc", "444"):
-        log.info("codec=auto: no HEVC 4:4:4 hardware decoder -> hevc (software)")
+    if can_decode("hevc", chroma):
+        log.info("codec=auto: no HEVC %s hardware decoder -> hevc (software)", label)
         return "hevc"
-    log.info("codec=auto: no HEVC 4:4:4 decoder -> avc (H.264 4:2:0)")
+    log.info("codec=auto: no HEVC %s decoder -> avc (H.264 4:2:0)", label)
     return "avc"
 
 

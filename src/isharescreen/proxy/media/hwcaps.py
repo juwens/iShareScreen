@@ -1,4 +1,4 @@
-"""GPU capability probe for HEVC 4:4:4 hardware decode + codec auto-selection.
+"""GPU capability probes for HEVC 4:4:4 and 4:2:0 hardware decode.
 
 Apple's screen-share default video codec is HEVC RExt 4:4:4. Hardware support
 depends on both the GPU and the decoder API: Intel Quick Sync can work even
@@ -6,12 +6,9 @@ when the generic libav hwaccel probes fail. These probes only determine
 hardware availability; the registry also offers CPU HEVC decoding, so a
 missing GPU path does not force `--codec auto` to H.264 on desktop.
 
-Detection is a *real* hardware decode of a tiny embedded HEVC 4:4:4 IDR through
-the same libav hwaccel path production uses. If the decoded frame comes back in
-a hardware pixel format the GPU supports it; if libav fell back to software
-(frame format `yuv444p`) or the hwaccel failed to initialise, it does not. This
-tests the actual decode path rather than trusting a static profile table, so it
-can't be fooled by a profile GUID that's advertised but broken.
+Detection uses real hardware decoding of tiny embedded IDRs with software
+fallback disabled. PyAV may return downloaded frames (e.g. NV12), so pixel
+format alone cannot establish whether the GPU decoded them.
 """
 from __future__ import annotations
 
@@ -30,6 +27,14 @@ _HEVC444_SAMPLE = bytes.fromhex(
     "090020000000014401c070306011200000012801ade0d117ffd39173238b80"
 )
 
+# A 64x64 HEVC Main 8-bit 4:2:0 IDR, generated with libx265 from yuv420p.
+# VPS + SPS + PPS + IDR only (SEI removed); no encoder needed at runtime.
+_HEVC420_SAMPLE = bytes.fromhex(
+    "0000000140010c01ffff01600000030090000003000003001eba024000000001"
+    "42010101600000030090000003000003001ea020810596e92930b9a020000003"
+    "002000000303c1000000014401c0718112000000012801ade0d117ff9d2dcc8e2e"
+)
+
 # Per-platform hwaccel candidates to probe, in priority order — mirrors the
 # decoder's own list in hevc.py so the probe tests what production would use.
 _PROBE_HWACCELS: dict[str, tuple[str, ...]] = {
@@ -38,11 +43,9 @@ _PROBE_HWACCELS: dict[str, tuple[str, ...]] = {
     "*": ("vaapi", "cuda"),
 }
 
-_cache: dict[str, bool] = {}
 
-
-def _probe_one(hwaccel_type: str) -> bool:
-    """True iff `hwaccel_type` hardware-decodes the embedded HEVC 4:4:4 sample.
+def _probe_one(hwaccel_type: str, *, chroma: str = "444") -> bool:
+    """True iff `hwaccel_type` hardware-decodes the embedded HEVC sample.
 
     Uses `allow_software_fallback=False` so libav will NOT silently decode in
     software when the GPU lacks the profile: a produced frame then means the
@@ -58,23 +61,34 @@ def _probe_one(hwaccel_type: str) -> bool:
         except TypeError:
             # Older PyAV without the kwarg can't distinguish HW from a SW
             # fallback here; be conservative and report no hardware support.
-            log.info("hevc444 probe (%s): PyAV lacks allow_software_fallback; "
-                     "assuming no HW 4:4:4", hwaccel_type)
+            log.info("hevc%s probe (%s): PyAV lacks allow_software_fallback; "
+                     "assuming no HW support", chroma, hwaccel_type)
             return False
         ctx = av.CodecContext.create("hevc", "r", hwaccel=hw)
-        frames = list(ctx.decode(av.Packet(_HEVC444_SAMPLE)))
+        sample = _HEVC420_SAMPLE if chroma == "420" else _HEVC444_SAMPLE
+        frames = list(ctx.decode(av.Packet(sample)))
         frames += list(ctx.decode(None))  # flush
         ok = bool(frames)
-        log.info("hevc444 probe (%s): %s%s", hwaccel_type,
+        log.info("hevc%s probe (%s): %s%s", chroma, hwaccel_type,
                  "HW-decoded" if ok else "no HW frame",
                  (" (fmt=%s)" % frames[0].format.name) if frames else "")
         return ok
     except Exception as e:
-        log.info("hevc444 probe (%s): unavailable (%s)", hwaccel_type, e)
+        log.info("hevc%s probe (%s): unavailable (%s)", chroma, hwaccel_type, e)
         return False
 
 
 _method_cache: dict[str, str] = {}
+
+
+def hevc420_hwaccel() -> "str | None":
+    """First backend proven to decode HEVC 4:2:0; reused by the real decoder."""
+    if "420" not in _method_cache:
+        hwaccels = _PROBE_HWACCELS.get(sys.platform, _PROBE_HWACCELS["*"])
+        _method_cache["420"] = next(
+            (h for h in hwaccels if _probe_one(h, chroma="420")), "",
+        )
+    return _method_cache["420"] or None
 
 
 def _qsv_hevc444() -> bool:
@@ -132,4 +146,4 @@ def supports_hevc444_hwdecode() -> bool:
 # 4:4:4 decoder is available rather than probing here directly. hwcaps remains
 # the probe provider (the registry's availability callbacks delegate to it).
 
-__all__ = ["supports_hevc444_hwdecode", "hevc444_decode_method"]
+__all__ = ["supports_hevc444_hwdecode", "hevc444_decode_method", "hevc420_hwaccel"]

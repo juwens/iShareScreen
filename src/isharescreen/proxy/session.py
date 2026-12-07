@@ -80,6 +80,24 @@ from .protocol.srtp import (
 log = logging.getLogger(__name__)
 
 
+def _hevc_decoder_chroma(sps: bytes) -> str:
+    """Select from the stream's SPS and verify an explicit 4:2:0 request."""
+    from .media.hevc_rps import parse_sps_format
+    from .protocol.offers import hevc_chroma
+
+    chroma, luma_bits, chroma_bits = parse_sps_format(sps)
+    label = ":".join(chroma)
+    log.info("HEVC stream: %s (luma=%d-bit chroma=%d-bit)",
+             label, luma_bits, chroma_bits)
+    if hevc_chroma() == "420" and (chroma, luma_bits, chroma_bits) != ("420", 8, 8):
+        raise RuntimeError(
+            "requested HEVC 4:2:0 8-bit, but the server sent "
+            f"{label} (luma={luma_bits}-bit chroma={chroma_bits}-bit)")
+    if chroma not in ("420", "444"):
+        raise RuntimeError(f"unsupported HEVC chroma {label}")
+    return chroma
+
+
 # ── tunable constants ─────────────────────────────────────────────────
 
 # Inter-tx-pulse interval. Each tick: send PT=101 audio heartbeat, send
@@ -1199,17 +1217,18 @@ class Session:
                 log.info("AVC: forcing software decode "
                          "(ISS_AVC_HWACCEL=0; d3d11va POC-wrap workaround)")
             _pf = avc_prefer_hwaccel
+            _chroma = "420"
             _override = registry.normalize_override(_decoder_choice, "avc")
         else:
-            # HEVC 4:4:4: the registry prefers native VideoToolbox on macOS and
-            # the generic libav d3d11va-RExt / Intel QSV paths on Windows/Linux.
-            # ISS_FORCE_SW_HEVC=1 pins the libav software path.
+            # Use the actual stream format, so a 4:2:0 offer selects the Main
+            # profile hardware path instead of probing/selecting HEVC 4:4:4.
+            _chroma = _hevc_decoder_chroma(burst.sps)
             _pf = prefer_hwaccel
-            _override = ("libav-hevc444" if not prefer_hwaccel
-                         else registry.normalize_override(_decoder_choice, "hevc"))
+            _override = (f"libav-hevc{_chroma}-sw" if not prefer_hwaccel
+                         else registry.normalize_override(_decoder_choice, "hevc", _chroma))
 
         _spec, self._decoder = registry.build_best(
-            self._video_codec, override=_override, num_tiles=num_tiles,
+            self._video_codec, chroma=_chroma, override=_override, num_tiles=num_tiles,
             enable_quality_gate=True, on_frame_published=self._on_frame_published,
             prefer_hwaccel=_pf,
         )

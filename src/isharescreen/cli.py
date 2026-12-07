@@ -175,7 +175,7 @@ def _make_parser() -> argparse.ArgumentParser:
             "video decoder to use. 'auto' (default) picks the best available "
             "decoder for the negotiated codec; or force one by name — "
             "vt-hevc444 / libav-hevc444 / qsv-hevc444 / libav-hevc444-sw / "
-            "libav-avc420 (legacy "
+            "libav-hevc420 / libav-hevc420-sw / libav-avc420 (legacy "
             "aliases vt / qsv / libav also accepted). Run --list-decoders to "
             "see the matrix and which are available on this machine."
         ),
@@ -187,6 +187,15 @@ def _make_parser() -> argparse.ArgumentParser:
             "using GPU decoding when available and CPU decoding otherwise; "
             "browser auto uses H.264 pass-through. 'hevc' forces HEVC; "
             "'avc' forces H.264 4:2:0"
+        ),
+    )
+    g.add_argument(
+        "--hevc-chroma", choices=["auto", "420"], default=None,
+        help=(
+            "HEVC chroma: 'auto' (default) lets the host choose; '420' "
+            "requests only 8-bit 4:2:0 for broader GPU decode support. "
+            "Use with --codec hevc --frontend desktop. Also configurable "
+            "via ISS_HEVC_CHROMA; an explicit flag takes precedence."
         ),
     )
     g.add_argument(
@@ -467,7 +476,8 @@ def _run_frontend(config: SessionConfig, args: argparse.Namespace) -> int:
         # ISS_VIDEO_CODEC already sets the offer and bypasses auto resolution.
         if args.codec == "auto" and "ISS_VIDEO_CODEC" not in os.environ:
             from .proxy.media.registry import resolve_codec
-            if resolve_codec("auto") == "avc":
+            from .proxy.protocol.offers import hevc_chroma
+            if resolve_codec("auto", chroma=hevc_chroma()) == "avc":
                 os.environ["ISS_VIDEO_CODEC"] = "avc"
         from isharescreen.frontend.desktop.app import run as run_desktop
         # --display: default (omitted) auto-opens one window per host monitor if
@@ -531,6 +541,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         _os.environ["ISS_DECODER"] = args.decoder
     if args.codec and args.codec != "auto":
         os.environ["ISS_VIDEO_CODEC"] = args.codec
+    if args.hevc_chroma is not None:
+        os.environ["ISS_HEVC_CHROMA"] = args.hevc_chroma
     signal.signal(signal.SIGINT, signal.default_int_handler)
 
     # Surface tracebacks for any thread that crashes — without this,

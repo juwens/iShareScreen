@@ -25,6 +25,25 @@ log = logging.getLogger(__name__)
 import os as _os
 
 
+def hevc_chroma() -> str:
+    """Requested HEVC chroma; auto preserves Apple's complete format offer."""
+    choice = _os.environ.get("ISS_HEVC_CHROMA", "auto").strip().lower()
+    if choice not in ("auto", "420"):
+        raise ValueError("ISS_HEVC_CHROMA must be auto or 420")
+    return choice
+
+
+def _pixel_formats(codec: str) -> int:
+    # VideoSettings field 8: bits 0/1 = 420f/420v (8-bit full/video range),
+    # bit 2 = x420 (10-bit), bits 3/4/5 = 444f/444v/xf44. Keep the native
+    # mask for auto; 420 excludes every 4:4:4 and 10-bit format.
+    # Mapping: https://github.com/nekohasekai/open-screen-sharing/blob/5137abbc8f84eca12850de2a86dc0f6d5635c6eb/internal/rfb/media/offer.go
+    if codec != "avc" and hevc_chroma() == "420":
+        log.info("HEVC offer: 4:2:0 8-bit only (420f/420v; pixel formats=0x03)")
+        return 0x03
+    return 0x3F
+
+
 def tiles_per_frame() -> int:
     """The `tilesPerFrame` value we advertise in the media offer (field 6).
     macOS honors it, so this is also the number of video SSRCs/tiles to expect
@@ -266,7 +285,7 @@ def _build_mediablob(
             _field_varint(1, session_id) + _field_varint(2, 1 if ltrp_on else 0)
             + _codec_banks
             + _field_varint(6, _tiles_per_frame) + _field_varint(7, 1 if ltrp_on else 0)
-            + _field_varint(8, 63)
+            + _field_varint(8, _pixel_formats(_codec))
             + _field_varint(9, 1) + _field_varint(12, 1)
         )
         desc_field = _field_bytes(5, desc)

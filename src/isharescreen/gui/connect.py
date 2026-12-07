@@ -284,6 +284,8 @@ def _launch(values: dict) -> None:
     decoder = values.get("decoder", "auto").strip()
     if decoder and decoder != "auto":
         cmd += ["--decoder", decoder]        # explicit pin — session honours it
+        if frontend == "desktop" and decoder in ("libav-hevc420", "libav-hevc420-sw"):
+            cmd += ["--codec", "hevc", "--hevc-chroma", "420"]
     elif frontend == "desktop" and "ISS_VIDEO_CODEC" not in os.environ:
         # Pin the hardware or software decoder selected by the GUI's probes.
         # Only pass --codec for AVC; HEVC keeps the native "both"-bank offer
@@ -291,8 +293,10 @@ def _launch(values: dict) -> None:
         # An explicit ISS_VIDEO_CODEC takes precedence over auto selection.
         try:
             from isharescreen.proxy.media.registry import resolve_codec, select
-            codec = resolve_codec("auto")
-            spec = select(codec)
+            from isharescreen.proxy.protocol.offers import hevc_chroma
+            chroma = hevc_chroma()
+            codec = resolve_codec("auto", chroma=chroma)
+            spec = select(codec, chroma=chroma)
             if spec is not None:
                 cmd += ["--decoder", spec.name]
                 if codec == "avc":
@@ -576,6 +580,8 @@ _DECODER_LABELS = {
     "libav-hevc444":    "HEVC — Generic GPU (d3d11va / vaapi / cuda)",
     "qsv-hevc444":      "HEVC — Intel Quick Sync",
     "libav-hevc444-sw": "HEVC — Software (CPU)",
+    "libav-hevc420":    "HEVC 4:2:0 — GPU",
+    "libav-hevc420-sw": "HEVC 4:2:0 — Software (CPU)",
     "libav-avc420":     "H.264",
 }
 

@@ -170,6 +170,7 @@ class HevcDecoder:
         num_tiles: int,
         *,
         prefer_hwaccel: bool = True,
+        chroma: str = "444",
         enable_quality_gate: bool = True,
         on_frame_published: Optional[Callable[[int], None]] = None,
     ) -> None:
@@ -177,6 +178,7 @@ class HevcDecoder:
             raise ValueError("num_tiles must be positive")
         self.num_tiles = num_tiles
         self._prefer_hwaccel = prefer_hwaccel
+        self._chroma = chroma
         self._on_frame_published = on_frame_published
 
         self._codec: Optional[av.codec.context.CodecContext] = None
@@ -741,14 +743,18 @@ class HevcDecoder:
 
     def _publish_frame(self, frame: av.VideoFrame) -> None:
         """Map `frame.pts` back to its source tile and update that slot."""
-        # One-time HW-binding truthfulness check: if we requested a hwaccel
-        # but the output is a software pixel format, the accel never bound
-        # (e.g. D3D11VA on a 4:4:4 stream) — relabel as software so the
-        # profile log / `hw_accel` are honest and downstream stops assuming
-        # a GPU surface. The decode itself is unaffected; only the label.
+        # The strict 4:2:0 context confirms hardware decode on first output.
+        # The legacy 4:4:4 context permits a silent libav software fallback;
+        # retain its pixel-format check for the hw_accel/profile label.
         if not self._hw_verified:
             self._hw_verified = True
-            if (self._hw_name is not None
+            if self._hw_name is not None and self._chroma == "420":
+                # The 4:2:0 context forbids libav's software fallback. PyAV
+                # downloads GPU surfaces to NV12, so that format still proves
+                # hardware decode when a frame is successfully produced.
+                log.info("HEVC hardware decode confirmed: %s (output=%s)",
+                         self._hw_name, frame.format.name)
+            elif (self._hw_name is not None
                     and frame.format.name not in _HW_FRAME_FORMATS):
                 log.warning(
                     "hwaccel %r did not bind for this stream (output=%s); "
@@ -1017,7 +1023,13 @@ class HevcDecoder:
         extradata = self._build_extradata()
 
         if not force_software and self._prefer_hwaccel and not self._hw_failed:
-            for hw_type in _platform_hwaccels():
+            if self._chroma == "420":
+                from .hwcaps import hevc420_hwaccel
+                backend = hevc420_hwaccel()
+                hwaccels = (backend,) if backend else ()
+            else:
+                hwaccels = _platform_hwaccels()
+            for hw_type in hwaccels:
                 ctx = self._try_hwaccel(hw_type, extradata)
                 if ctx is not None:
                     self._install_codec(ctx, hw_name=hw_type)
@@ -1031,7 +1043,10 @@ class HevcDecoder:
         try:
             from av.codec.hwaccel import HWAccel
 
-            hw = HWAccel(device_type=hw_type)
+            if self._chroma == "420":
+                hw = HWAccel(device_type=hw_type, allow_software_fallback=False)
+            else:
+                hw = HWAccel(device_type=hw_type)
             c = av.CodecContext.create("hevc", "r", hwaccel=hw)
             c.extradata = extradata
             # SLICE threading (parallelise within a frame), all cores.
@@ -1079,8 +1094,8 @@ class HevcDecoder:
         # _try_hwaccel labels the context with the REQUESTED hwaccel, but the
         # accel only binds in get_format. e.g. DXVA2/D3D11VA are never offered
         # for HEVC 4:4:4, so on Windows Apple's stream silently decodes in
-        # software through a context still labelled "d3d11va". Re-verify from
-        # the first real frame's pixel format (see _publish_frame).
+        # software through a context still labelled "d3d11va". Re-verify on
+        # the first real frame (strict HW for 4:2:0; see _publish_frame).
         self._hw_verified = False
         self._reformatter[0] = None
         self._seen_fmts.clear()

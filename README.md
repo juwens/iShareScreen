@@ -128,6 +128,25 @@ To force HEVC with CPU decoding:
 echo "$PASSWORD" | iss --host mac.local -u me --password-stdin --frontend desktop --codec hevc --decoder libav-hevc444-sw
 ```
 
+To request HEVC **8-bit 4:2:0** for broader hardware decode support, including
+Intel integrated graphics through D3D11VA/D3D12VA on Windows:
+
+```sh
+echo "$PASSWORD" | iss --host mac.local -u me --password-stdin --frontend desktop --codec hevc --hevc-chroma 420
+```
+
+This restricts the host's pixel-format offer to 4:2:0 and keeps the codec as
+HEVC. The client checks the returned SPS and selects `libav-hevc420` after a
+hardware probe, with software HEVC fallback if acceleration fails. Look for
+`HEVC stream: 4:2:0` and `HEVC hardware decode confirmed` in the log. Host
+support is checked on connection; a host that ignores the format request is
+reported as an error. Colored text may look softer than with 4:4:4.
+
+`--hevc-chroma auto` preserves the original host-selected format.
+`ISS_HEVC_CHROMA=420` also sets the request; an explicit flag overrides it.
+Decoder overrides must match the stream: use `--decoder libav-hevc420-sw`
+with `--hevc-chroma 420` to force CPU decoding of this mode.
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).
