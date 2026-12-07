@@ -232,8 +232,8 @@ class Renderer:
         # nv24 tile (see `_ensure_biplanar`).
         self._mode: "str | None" = None
         # Chroma subsample ratio (chroma_width/width, chroma_height/height),
-        # captured from the first tile. (1,1) for 4:4:4 (HEVC), (0.5,0.5) for
-        # 4:2:0 (H.264/AVC). draw() multiplies uv_scale by this to get the
+        # captured from the first tile. (1,1) for 4:4:4, (0.5,0.5) for
+        # 4:2:0 (HEVC Main or AVC). draw() multiplies uv_scale by this to get the
         # shader's chroma_scale, so half-res chroma sampled correctly.
         self._chroma_ratio: tuple[float, float] = (1.0, 1.0)
 
@@ -503,9 +503,11 @@ class Renderer:
         )
 
         cw, ch = tile.chroma_width, tile.chroma_height
-        # Same canvas-bound for chroma as for luma so the last tile's
-        # padding chroma rows don't get uploaded.
-        chroma_rows = min(ch, slot_height, max(0, self._h - origin_y))
+        # Chroma coordinates follow the subsampling ratio: a 192-row HEVC
+        # 4:2:0 tile contributes 96 chroma rows. Pack successive tiles at
+        # those offsets and crop the final tile's padding in chroma units.
+        chroma_origin = (0, origin_y * ch // tile.height, 0)
+        chroma_rows = min(ch, (rows * ch + tile.height - 1) // tile.height)
         if chroma_rows <= 0:
             return
 
@@ -517,7 +519,7 @@ class Renderer:
             uv = np.frombuffer(tile.u, dtype=np.uint8)
             uv = uv[: tile.uv_stride * ch].reshape(ch, tile.uv_stride)
             self._device.queue.write_texture(
-                {"texture": self._uv_tex, "origin": origin},
+                {"texture": self._uv_tex, "origin": chroma_origin},
                 np.ascontiguousarray(uv[:chroma_rows]),
                 {"offset": 0, "bytes_per_row": tile.uv_stride},
                 (cw, chroma_rows, 1),
@@ -533,13 +535,13 @@ class Renderer:
             u = u[: tile.uv_stride * ch].reshape(ch, tile.uv_stride)[:, :cw]
             v = v[: tile.uv_stride * ch].reshape(ch, tile.uv_stride)[:, :cw]
         self._device.queue.write_texture(
-            {"texture": self._u_tex, "origin": origin},
+            {"texture": self._u_tex, "origin": chroma_origin},
             np.ascontiguousarray(u[:chroma_rows]),
             {"offset": 0, "bytes_per_row": cw},
             (cw, chroma_rows, 1),
         )
         self._device.queue.write_texture(
-            {"texture": self._v_tex, "origin": origin},
+            {"texture": self._v_tex, "origin": chroma_origin},
             np.ascontiguousarray(v[:chroma_rows]),
             {"offset": 0, "bytes_per_row": cw},
             (cw, chroma_rows, 1),
