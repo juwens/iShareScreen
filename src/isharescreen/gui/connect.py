@@ -285,16 +285,10 @@ def _launch(values: dict) -> None:
     if decoder and decoder != "auto":
         cmd += ["--decoder", decoder]        # explicit pin — session honours it
     elif frontend == "desktop" and "ISS_VIDEO_CODEC" not in os.environ:
-        # "Auto" on the desktop frontend: the GUI already probed hardware at
-        # startup, so pin the DECODER here → the session skips its decoder-build
-        # probe (and "hevc444 probe: unavailable" log noise) at stream start.
-        # Only pass --codec for AVC: that matches what the cli already forces on
-        # a non-HEVC box (where the probe noise actually is), and it lets the
-        # session skip resolve_codec too. For HEVC we deliberately do NOT pass
-        # --codec — forcing it would change the media offer from the default
-        # "both"-bank (byte-identical to Apple's) to a single-HEVC bank
-        # (offers.py DANGER note); the session resolves the codec itself
-        # (cheap on a HEVC-capable box). Skipped if the user set ISS_VIDEO_CODEC.
+        # Pin the hardware or software decoder selected by the GUI's probes.
+        # Only pass --codec for AVC; HEVC keeps the native "both"-bank offer
+        # (offers.py DANGER note), including when it will be decoded on the CPU.
+        # An explicit ISS_VIDEO_CODEC takes precedence over auto selection.
         try:
             from isharescreen.proxy.media.registry import resolve_codec, select
             codec = resolve_codec("auto")

@@ -9,8 +9,8 @@ selector filters to the negotiated codec, sorts hardware-before-software then by
 priority, and returns the first spec whose `available()` probe passes. Two knobs
 sit on top:
 
-  * codec negotiation — `resolve_codec("auto")` offers HEVC when a hardware
-    4:4:4 decoder is available here, else AVC 4:2:0 (`can_decode`).
+  * codec negotiation — `resolve_codec("auto")` prefers HEVC 4:4:4 with
+    hardware acceleration or software decode, else AVC 4:2:0 (`can_decode`).
   * manual override — `ISS_DECODER=<name>` / `--decoder <name>` forces a spec;
     `--list-decoders` prints the live matrix (run it on an Intel box to see
     whether `libav-hevc444` covers 4:4:4 via the generic DXVA-RExt path, making
@@ -106,8 +106,8 @@ def _build_avc(num_tiles, *, enable_quality_gate=True, on_frame_published=None,
 
 # ── the registry ─────────────────────────────────────────────────────────
 # Connection ladder (best-first). The cross-codec auto path (cli.py) offers
-# HEVC whenever any HEVC 4:4:4 HW decoder is available here, else H.264; within
-# a codec, build_best() picks by (hardware-before-software, priority):
+# HEVC whenever any HEVC 4:4:4 decoder is available, including software;
+# within a codec, build_best() picks by (hardware-before-software, priority):
 #   100  vt-hevc444        macOS native VideoToolbox HW.
 #    60  libav-hevc444     generic libav HW hwaccel — discrete GPUs: NVIDIA cuda,
 #                          AMD/Intel vaapi (Linux) / d3d11va RExt (Windows).
@@ -124,8 +124,8 @@ def _build_avc(num_tiles, *, enable_quality_gate=True, on_frame_published=None,
 #                          (covers NVIDIA/AMD/Intel; HW by default, opt back to
 #                          SW via ISS_AVC_HWACCEL=0). The H.264 rung of the
 #                          cross-codec ladder.
-#    20  libav-hevc444-sw  SOFTWARE HEVC 4:4:4 — manual override only (slow for
-#                          live 4-tile streams); not on the auto ladder.
+#    20  libav-hevc444-sw  SOFTWARE HEVC 4:4:4 — CPU fallback when no HEVC
+#                          hardware decoder is available; keeps the codec.
 _REGISTRY: list[DecoderSpec] = [
     DecoderSpec("vt-hevc444", "hevc", "444", ("darwin",), "hardware", 100,
                 available=lambda: _vt_available(), build=_build_vt,
@@ -138,7 +138,7 @@ _REGISTRY: list[DecoderSpec] = [
                 note="Intel Quick Sync (hevc_qsv) — fallback where generic DXVA lacks 4:4:4"),
     DecoderSpec("libav-hevc444-sw", "hevc", "444", ("*",), "software", 20,
                 available=lambda: True, build=_build_libav_hevc_sw,
-                note="libav software HEVC 4:4:4 — last resort; slow for live 4-tile streams"),
+                note="libav software HEVC 4:4:4 — CPU fallback when HEVC hardware decode is unavailable"),
     DecoderSpec("libav-avc420", "avc", "420", ("*",), "hardware", 50,
                 available=lambda: True, build=_build_avc,
                 note="libav H.264 + platform hwaccel (HW by default; SW fallback, opt back to SW via ISS_AVC_HWACCEL=0)"),
@@ -233,10 +233,10 @@ def build_best(codec: str, *, override: Optional[str], num_tiles: int, **opts):
 
 def resolve_codec(choice: str) -> str:
     """Resolve a `--codec` value to a concrete 'hevc' / 'avc'. 'auto' offers
-    HEVC when any 4:4:4 hardware decoder is available, else H.264 4:2:0.
+    HEVC when any 4:4:4 decoder is available, including software.
 
-    Priority: HW HEVC 4:4:4 > AVC 4:2:0. Software HEVC 4:4:4 is available
-    when HEVC is requested explicitly but does not drive auto negotiation.
+    Priority: HW HEVC 4:4:4 > SW HEVC 4:4:4 > AVC 4:2:0. Missing hardware
+    acceleration alone must not downgrade the negotiated codec to H.264.
 
     Codec and decoder are orthogonal: call sites that derive a codec from a
     decoder name (e.g. the TUI) must pass the resolved codec explicitly via
@@ -246,7 +246,10 @@ def resolve_codec(choice: str) -> str:
     if can_decode("hevc", "444", hardware_only=True):
         log.info("codec=auto: a HEVC 4:4:4 hardware decoder is available -> hevc")
         return "hevc"
-    log.info("codec=auto: no HEVC 4:4:4 hardware decoder -> avc (H.264 4:2:0)")
+    if can_decode("hevc", "444"):
+        log.info("codec=auto: no HEVC 4:4:4 hardware decoder -> hevc (software)")
+        return "hevc"
+    log.info("codec=auto: no HEVC 4:4:4 decoder -> avc (H.264 4:2:0)")
     return "avc"
 
 

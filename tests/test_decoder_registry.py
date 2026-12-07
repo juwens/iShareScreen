@@ -8,6 +8,8 @@ names at call time, so patching the module attribute steers selection.
 """
 from __future__ import annotations
 
+import pytest
+
 from isharescreen.proxy.media import registry as R
 
 
@@ -47,13 +49,21 @@ def test_windows_prefers_generic_then_qsv(monkeypatch):
 
     monkeypatch.setattr(R, "_hevc444_method", lambda: "qsv")
     assert R.select("hevc").name == "qsv-hevc444"        # QSV is the fallback
+    assert R.resolve_codec("auto") == "hevc"
 
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+def test_auto_keeps_hevc_when_only_software_is_available(monkeypatch, platform):
+    monkeypatch.setattr(R.sys, "platform", platform)
     monkeypatch.setattr(R, "_hevc444_method", lambda: None)
+    monkeypatch.setattr(R, "_vt_available", lambda: False)
     # libav-hevc444-sw (software) is always available, so select() never returns None
     assert R.select("hevc").name == "libav-hevc444-sw"
     assert R.can_decode("hevc", "444") is True           # SW decoder available
     assert R.can_decode("hevc", "444", hardware_only=True) is False
-    assert R.resolve_codec("auto") == "avc"              # auto ignores SW → falls back to AVC
+    assert R.resolve_codec("auto") == "hevc"            # missing HW must not downgrade the codec
+    assert R.resolve_codec("hevc") == "hevc"
+    assert R.resolve_codec("avc") == "avc"              # explicit H.264 remains available
 
 
 def test_macos_prefers_vt_then_libav(monkeypatch):

@@ -1,12 +1,10 @@
 """GPU capability probe for HEVC 4:4:4 hardware decode + codec auto-selection.
 
-Apple's screen-share default video codec is HEVC RExt 4:4:4, which only recent
-GPUs hardware-decode (AMD RDNA3+, Intel Arc / 12th-gen+, NVIDIA Ada+); on the
-rest, libav silently falls back to CPU decode, which is far too slow for a live
-4-tile stream. H.264 4:2:0 (the AVC codec bank, see offers.py) hardware-decodes
-on virtually every GPU (D3D11VA on Windows, VAAPI on Linux, VideoToolbox on
-macOS). `--codec auto` (the default) resolves to HEVC 4:4:4 when the GPU can
-hardware-decode it and to H.264 4:2:0 otherwise.
+Apple's screen-share default video codec is HEVC RExt 4:4:4. Hardware support
+depends on both the GPU and the decoder API: Intel Quick Sync can work even
+when the generic libav hwaccel probes fail. These probes only determine
+hardware availability; the registry also offers CPU HEVC decoding, so a
+missing GPU path does not force `--codec auto` to H.264 on desktop.
 
 Detection is a *real* hardware decode of a tiny embedded HEVC 4:4:4 IDR through
 the same libav hwaccel path production uses. If the decoded frame comes back in
@@ -59,7 +57,7 @@ def _probe_one(hwaccel_type: str) -> bool:
             hw = HWAccel(device_type=hwaccel_type, allow_software_fallback=False)
         except TypeError:
             # Older PyAV without the kwarg can't distinguish HW from a SW
-            # fallback here; be conservative and report unsupported (→ AVC).
+            # fallback here; be conservative and report no hardware support.
             log.info("hevc444 probe (%s): PyAV lacks allow_software_fallback; "
                      "assuming no HW 4:4:4", hwaccel_type)
             return False
@@ -95,7 +93,8 @@ def _qsv_hevc444() -> bool:
 def hevc444_decode_method() -> "str | None":
     """How HEVC 4:4:4 can be hardware-decoded here: ``"qsv"`` (Intel Quick
     Sync), ``"libav"`` (generic libav hwaccel / native VideoToolbox), or
-    ``None`` (no HW 4:4:4 → AVC fallback). Cached for the process lifetime."""
+    ``None`` (no HW 4:4:4; software HEVC remains available).
+    Cached for the process lifetime."""
     if "method" in _method_cache:
         return _method_cache["method"] or None
     override = os.environ.get("ISS_HEVC444")
@@ -122,7 +121,7 @@ def supports_hevc444_hwdecode() -> bool:
     Cached for the process lifetime (the answer can't change without new
     hardware).
 
-    `ISS_HEVC444=0`/`1` overrides the probe (force AVC fallback / force HEVC) —
+    `ISS_HEVC444=0`/`1` overrides the probe (report no HW / force libav HW) —
     an escape hatch for a misbehaving probe and for testing the fallback path
     on 4:4:4-capable hardware."""
     return hevc444_decode_method() is not None

@@ -116,6 +116,18 @@ For CI / scripted use:
 echo "$PASSWORD" | iss --headless --host mac.local -u me --password-stdin --auto-quit-secs 30
 ```
 
+The desktop frontend automatically prefers HEVC 4:4:4, using GPU decoding
+when available (including supported Intel integrated GPUs via Quick Sync)
+and CPU decoding otherwise. A missing HEVC GPU decoder does not switch the
+stream to AVC. Use `--codec avc` to request H.264 explicitly; the browser
+frontend uses H.264 by default for WebCodecs pass-through.
+
+To force HEVC with CPU decoding:
+
+```sh
+echo "$PASSWORD" | iss --host mac.local -u me --password-stdin --frontend desktop --codec hevc --decoder libav-hevc444-sw
+```
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).

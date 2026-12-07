@@ -174,7 +174,8 @@ def _make_parser() -> argparse.ArgumentParser:
         help=(
             "video decoder to use. 'auto' (default) picks the best available "
             "decoder for the negotiated codec; or force one by name — "
-            "vt-hevc444 / libav-hevc444 / qsv-hevc444 / libav-avc420 (legacy "
+            "vt-hevc444 / libav-hevc444 / qsv-hevc444 / libav-hevc444-sw / "
+            "libav-avc420 (legacy "
             "aliases vt / qsv / libav also accepted). Run --list-decoders to "
             "see the matrix and which are available on this machine."
         ),
@@ -182,10 +183,10 @@ def _make_parser() -> argparse.ArgumentParser:
     g.add_argument(
         "--codec", choices=["auto", "hevc", "avc"], default="auto",
         help=(
-            "video codec: 'auto' (default) probes GPU capability and picks "
-            "HEVC 4:4:4 when available, else H.264 4:2:0; 'hevc' forces "
-            "HEVC; 'avc' forces H.264 (hardware-decodable on Windows/Linux "
-            "where 4:4:4 isn't)"
+            "video codec: 'auto' (default) prefers HEVC 4:4:4 on desktop, "
+            "using GPU decoding when available and CPU decoding otherwise; "
+            "browser auto uses H.264 pass-through. 'hevc' forces HEVC; "
+            "'avc' forces H.264 4:2:0"
         ),
     )
     g.add_argument(
@@ -459,12 +460,11 @@ def _run_frontend(config: SessionConfig, args: argparse.Namespace) -> int:
     WebCodecs, H.264 pass-through) since every machine has a browser; the
     native wgpu/desktop viewer stays available via --frontend desktop."""
     if args.frontend == "desktop":
-        # Auto codec ladder: offer HEVC when this machine has a HEVC 4:4:4
-        # hardware decoder (VideoToolbox / generic HW / QSV), else fall back to
-        # H.264 (libav-avc420, HW with SW floor). Only force AVC here — when
-        # HEVC HW is present we leave ISS_VIDEO_CODEC unset so the proven
-        # "both"-bank offer (Apple-byte-identical → server sends HEVC) is
-        # unchanged. An explicit --codec / --decoder still wins (env already set).
+        # Auto prefers HEVC 4:4:4 with hardware acceleration, then CPU decode.
+        # Only force AVC if no HEVC decoder is available at all. For HEVC,
+        # leave ISS_VIDEO_CODEC unset to preserve the native "both"-bank offer
+        # (Apple-byte-identical → server sends HEVC). An explicit --codec or
+        # ISS_VIDEO_CODEC already sets the offer and bypasses auto resolution.
         if args.codec == "auto" and "ISS_VIDEO_CODEC" not in os.environ:
             from .proxy.media.registry import resolve_codec
             if resolve_codec("auto") == "avc":

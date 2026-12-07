@@ -1,10 +1,9 @@
 """HEVC 4:4:4 decoder via Intel Quick Sync (`hevc_qsv`).
 
-Apple's screen-share default is HEVC RExt 4:4:4. libav's generic `hevc` +
-d3d11va hwaccel does NOT implement the 4:4:4 profile, so it silently falls
-back to (far too slow) CPU decode — which is why the app drops to the H.264
-4:2:0 AVC bank on Windows. But Intel's dedicated `hevc_qsv` decoder DOES
-hardware-decode Apple's 4:4:4 stream on Gen11+/Xe iGPUs (verified on UHD 770:
+Apple's screen-share default is HEVC RExt 4:4:4. When libav's generic `hevc` +
+d3d11va hwaccel cannot decode the 4:4:4 profile, Intel's dedicated `hevc_qsv`
+decoder can still hardware-decode Apple's stream on supported integrated
+GPUs (verified on UHD 770:
 all frames, zero errors, `vuyx` output, clean past the POC wrap that breaks
 the AMD d3d11va H.264 path). This module drives that path.
 
